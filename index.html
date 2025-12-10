@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Inference Browser with Diff + WER</title>
+<style>
+    body { font-family: sans-serif; padding: 20px; }
+    #entries { width: 200px; float: left; margin-right: 20px; max-height: 500px; overflow-y: scroll;}
+    #viewer { width: calc(100% - 300px); float: left; }
+
+    .deleted { background-color: #ffcccc; }
+    .added   { background-color: #ccffcc; }
+
+    li { cursor: pointer; margin-bottom: 5px; }
+    li:hover { text-decoration: underline; }
+
+    #loader { margin-bottom: 20px; font-weight: bold; }
+</style>
+</head>
+<body>
+
+<h1>Inference Browser</h1>
+
+<div id="loader">
+    <input type="file" id="fileInput" accept="application/json">
+    <span id="loadingMessage" style="display:none;">Loading…</span>
+</div>
+
+<div id="entries"></div>
+
+<div id="viewer" style="display:none;">
+    <h2 id="title"></h2>
+    <h3>Diff</h3>
+    <p id="diff"></p>
+</div>
+
+<script>
+// -----------------------------
+// Word-level diff (LCS)
+// -----------------------------
+function computeDiff(oldText, newText) {
+    const oldWords = oldText.split(/(\s+)/);
+    const newWords = newText.split(/(\s+)/);
+
+    const dp = Array(oldWords.length + 1).fill().map(
+        () => Array(newWords.length + 1).fill(0)
+    );
+
+    // LCS
+    for (let i = 1; i <= oldWords.length; i++) {
+        for (let j = 1; j <= newWords.length; j++) {
+            if (oldWords[i - 1] === newWords[j - 1]) {
+                dp[i][j] = dp[i - 1][j - 1] + 1;
+            } else {
+                dp[i][j] = Math.max(dp[i - 1][j], dp[i][j - 1]);
+            }
+        }
+    }
+
+    // Backtrack → diff + error metrics
+    let i = oldWords.length, j = newWords.length;
+    const diff = [];
+
+    let insertions = 0, deletions = 0, substitutions = 0;
+
+    while (i > 0 && j > 0) {
+        if (oldWords[i - 1] === newWords[j - 1]) {
+            diff.unshift({ type: 'equal', value: oldWords[i - 1] });
+            i--; j--;
+        } else if (dp[i - 1][j] >= dp[i][j - 1]) {
+            deletions++;
+            diff.unshift({ type: 'delete', value: oldWords[i - 1] });
+            i--;
+        } else {
+            insertions++;
+            diff.unshift({ type: 'add', value: newWords[j - 1] });
+            j--;
+        }
+    }
+
+    while (i > 0) { diff.unshift({ type: 'delete', value: oldWords[i - 1] }); deletions++; i--; }
+    while (j > 0) { diff.unshift({ type: 'add', value: newWords[j - 1] }); insertions++; j--; }
+
+    // approximate substitutions: paired ins+del events
+    substitutions = Math.min(insertions, deletions);
+
+    return {
+        diff,
+        insertions,
+        deletions,
+        substitutions,
+        refLength: oldWords.length
+    };
+}
+
+function renderDiff(diff) {
+    return diff.map(part => {
+        if (part.type === 'add')
+            return `<span class="added">${part.value}</span>`;
+        if (part.type === 'delete')
+            return `<span class="deleted">${part.value}</span>`;
+        return part.value;
+    }).join('');
+}
+
+// -----------------------------
+// Load JSON from local file
+// -----------------------------
+document.getElementById("fileInput").addEventListener("change", function(event) {
+    const file = event.target.files[0];
+    if (!file) return;
+
+    document.getElementById("loadingMessage").style.display = "inline";
+
+    const reader = new FileReader();
+    reader.onload = function(evt) {
+        try {
+            const data = JSON.parse(evt.target.result);
+            processData(data);
+        } catch (e) {
+            alert("Invalid JSON file.");
+        }
+        document.getElementById("loadingMessage").style.display = "none";
+    };
+    reader.readAsText(file);
+});
+
+// -----------------------------
+// Process entries → compute WER
+// -----------------------------
+let GLOBAL_ENTRIES = [];
+
+function processData(data) {
+    GLOBAL_ENTRIES = data.map((entry, index) => {
+        const result = computeDiff(entry.output.normalize("NFKC"), entry.gt.normalize("NFKC"));
+        const wer = (result.insertions + result.deletions + result.substitutions) /
+                    Math.max(1, result.refLength);
+
+        return {
+            ...entry,
+            wer,
+            diff: result.diff
+        };
+    });
+
+    loadEntries(GLOBAL_ENTRIES);
+}
+
+function loadEntries(entries) {
+    const entriesDiv = document.getElementById("entries");
+    entriesDiv.innerHTML = "<h3>Entries</h3>";
+
+    entries.forEach((entry, index) => {
+        entry.gt = entry.gt.normalize("NFKC");
+        entry.output = entry.output.normalize("NFKC")
+        if (entry.gt != entry.output) {
+            const li = document.createElement("li");
+            li.innerHTML =
+                (entry.id || ("Entry " + index)) +
+                ` — <b>WER: ${(entry.wer * 100).toFixed(1)}%</b>`;
+            li.onclick = () => showEntry(entry);
+            entriesDiv.appendChild(li);
+        }
+    });
+}
+
+function showEntry(entry) {
+    document.getElementById("viewer").style.display = "block";
+    document.getElementById("title").textContent =
+        `${entry.id || "Entry"} — WER ${(entry.wer * 100).toFixed(1)}%`;
+
+    document.getElementById("diff").innerHTML = renderDiff(entry.diff);
+}
+</script>
+
+</body>
+</html>
